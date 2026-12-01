@@ -25,8 +25,9 @@ fun AppNavigation() {
 
         composable("login") {
             LoginScreen(
-                onLoginSuccess = {
-                    navController.navigate("home") {
+                onLoginSuccess = { rol ->
+                    val destino = if (rol == RolUsuario.ADMIN) "admin_panel" else "home"
+                    navController.navigate(destino) {
                         popUpTo("login") { inclusive = true }
                     }
                 },
@@ -38,13 +39,24 @@ fun AppNavigation() {
 
         composable("register") {
             RegisterScreen(onRegisterSuccess = {
-
                 navController.popBackStack()
             })
         }
 
+        composable("admin_panel") {
+            AdminScreen(onLogout = {
+                navController.navigate("login") {
+                    popUpTo("admin_panel") { inclusive = true }
+                }
+            })
+        }
+
         composable("home") {
-            HomeScreen()
+            HomeScreen(onLogout = {
+                navController.navigate("login") {
+                    popUpTo("home") { inclusive = true }
+                }
+            })
         }
     }
 }

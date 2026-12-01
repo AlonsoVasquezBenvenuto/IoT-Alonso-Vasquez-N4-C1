@@ -1,44 +1,45 @@
 package com.example.pruebaunidad2alonsovasquez
 
+import com.google.gson.annotations.SerializedName
 import retrofit2.Response
 import retrofit2.http.GET
-import retrofit2.http.POST
-import retrofit2.http.Body
 
-data class LoginRequest(val username: String, val passwordHash: String)
 data class SensorData(
-    val temp: Float,
-    val hum: Int,
-    val suelo: Int,
-    val bomba: Boolean,
-    val ventilador: Boolean
+    @SerializedName("temperatura")
+    val temperatura: Float = 0f,
+
+    @SerializedName("humedadAmbiental")
+    val humedadAmbiental: Float = 0f,
+
+    @SerializedName("estadoSuelo")
+    val estadoSuelo: String = "Desconocido",
+
+    @SerializedName("lecturaAgua")
+    val lecturaAgua: Int = 0,
+
+    @SerializedName("nivelAgua")
+    val nivelAgua: Int = 0,
+
+    @SerializedName("bombaActiva")
+    val bombaActiva: Boolean = false,
+
+    @SerializedName("ventiladorActivo")
+    val ventiladorActivo: Boolean = false
 )
 
 interface ApiService {
-    @POST("api/login")
-    suspend fun login(@Body request: LoginRequest): Response<Unit>
-
-    @POST("api/registro")
-    suspend fun registrar(@Body request: LoginRequest): Response<Unit>
-
-    @GET("api/datos")
+    @GET("sensores")
     suspend fun getDatos(): Response<SensorData>
 
-    @GET("api/bomba/on")
-    suspend fun encenderBomba(): Response<Unit>
+    @GET("riego/encender")
+    suspend fun encenderBomba(): Response<String>
 
-    @GET("api/bomba/off")
-    suspend fun apagarBomba(): Response<Unit>
+    @GET("riego/apagar")
+    suspend fun apagarBomba(): Response<String>
 
-    @GET("api/ventilador/on")
-    suspend fun encenderVentilador(): Response<Unit>
+    @GET("ventilador/encender")
+    suspend fun encenderVentilador(): Response<String>
 
-    @GET("api/ventilador/off")
-    suspend fun apagarVentilador(): Response<Unit>
-
-    @GET("api/ambos/on")
-    suspend fun encenderAmbos(): Response<Unit>
-
-    @GET("api/ambos/off")
-    suspend fun apagarAmbos(): Response<Unit>
+    @GET("ventilador/apagar")
+    suspend fun apagarVentilador(): Response<String>
 }
