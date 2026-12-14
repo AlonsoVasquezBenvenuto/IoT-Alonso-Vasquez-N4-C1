@@ -3,6 +3,7 @@ package com.example.pruebaunidad2alonsovasquez
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.google.gson.Gson
 
 enum class RolUsuario {
     ADMIN,
@@ -28,6 +29,11 @@ data class ValidacionPassword(
         get() = tieneLongitud && tieneMayuscula && tieneMinuscula && tieneNumero && tieneEspecial
 }
 
+data class RespaldoSensores(
+    val datos: SensorData,
+    val timestampMillis: Long
+)
+
 sealed class ResultadoLogin {
     data class Exito(val username: String, val rol: RolUsuario) : ResultadoLogin()
     object UsuarioNoExiste : ResultadoLogin()
@@ -37,13 +43,16 @@ sealed class ResultadoLogin {
 }
 
 class SessionManager(context: Context) {
-    private val masterKey = MasterKey.Builder(context)
+    private val appContext = context.applicationContext
+    private val gson = Gson()
+
+    private val masterKey = MasterKey.Builder(appContext)
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
         .build()
 
     private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "secure_prefs",
+        appContext,
+        "secure_prefs_v2",
         masterKey,
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
@@ -52,14 +61,15 @@ class SessionManager(context: Context) {
     companion object {
         const val MAX_INTENTOS = 3
         const val ADMIN_USER = "Admin"
-        const val ADMIN_PASS_DEFAULT = "Admin@2026!"
-        private const val SALT = "SmartPlant_IoT_Salt_2026"
+        private const val ADMIN_PASS_INICIAL = "Admin@2026!"
+        private const val SESSION_TIMEOUT_MS = 15 * 60 * 1000L // 15 minutos
+        private const val KEY_BACKUP_SENSOR = "backup_sensor_json"
+        private const val KEY_BACKUP_TIME = "backup_sensor_timestamp"
     }
 
     init {
-        // Crea automáticamente la cuenta única de Administrador si no existe
         if (!existeUsuario(ADMIN_USER)) {
-            val hashAdmin = (ADMIN_PASS_DEFAULT + SALT).sha256()
+            val hashAdmin = PasswordHasher.hashPassword(ADMIN_PASS_INICIAL)
             prefs.edit()
                 .putString("user_$ADMIN_USER", hashAdmin)
                 .putString("rol_$ADMIN_USER", RolUsuario.ADMIN.name)
@@ -80,7 +90,6 @@ class SessionManager(context: Context) {
         )
     }
 
-    // Solo crea cuentas con rol USUARIO
     fun registrarUsuarioNormal(username: String, password: String): Boolean {
         val userLimpio = username.trim()
         if (userLimpio.isEmpty()) return false
@@ -88,12 +97,12 @@ class SessionManager(context: Context) {
         if (existeUsuario(userLimpio)) return false
         if (!validarFortalezaPassword(password).esValida) return false
 
-        val hashConSalt = (password + SALT).sha256()
+        val hashSeguro = PasswordHasher.hashPassword(password)
         val listaActual = obtenerNombresUsuariosNormales().toMutableSet()
         listaActual.add(userLimpio)
 
         prefs.edit()
-            .putString("user_$userLimpio", hashConSalt)
+            .putString("user_$userLimpio", hashSeguro)
             .putString("rol_$userLimpio", RolUsuario.USUARIO.name)
             .putInt("intentos_$userLimpio", 0)
             .putBoolean("bloqueado_$userLimpio", false)
@@ -118,8 +127,7 @@ class SessionManager(context: Context) {
 
     fun estaBloqueado(username: String): Boolean {
         val userLimpio = username.trim()
-        if (userLimpio.isEmpty()) return false
-        if (obtenerRol(userLimpio) == RolUsuario.ADMIN) return false
+        if (userLimpio.isEmpty() || obtenerRol(userLimpio) == RolUsuario.ADMIN) return false
         return prefs.getBoolean("bloqueado_$userLimpio", false)
     }
 
@@ -144,12 +152,12 @@ class SessionManager(context: Context) {
             return ResultadoLogin.CuentaBloqueada
         }
 
-        val hashIngresado = (password + SALT).sha256()
-        return if (hashGuardado == hashIngresado) {
+        return if (PasswordHasher.verifyPassword(password, hashGuardado)) {
             prefs.edit()
                 .putInt("intentos_$userLimpio", 0)
                 .putString("sesion_usuario", userLimpio)
                 .putString("sesion_rol", rol.name)
+                .putLong("sesion_actividad", System.currentTimeMillis())
                 .apply()
             ResultadoLogin.Exito(userLimpio, rol)
         } else {
@@ -172,6 +180,52 @@ class SessionManager(context: Context) {
         }
     }
 
+    /**
+     * Verifica si la sesión activa sigue vigente y renueva el timestamp de actividad.
+     */
+    fun verificarYRenovarSesion(): Boolean {
+        val usuario = prefs.getString("sesion_usuario", null) ?: return false
+        if (estaBloqueado(usuario) || estaEliminado(usuario)) {
+            cerrarSesion()
+            return false
+        }
+        val ultimaActividad = prefs.getLong("sesion_actividad", 0L)
+        if (System.currentTimeMillis() - ultimaActividad > SESSION_TIMEOUT_MS) {
+            cerrarSesion()
+            return false
+        }
+        prefs.edit().putLong("sesion_actividad", System.currentTimeMillis()).apply()
+        return true
+    }
+
+    // --- RESPALDO LOCAL CIFRADO (MODO SIN CONEXIÓN) ---
+
+    fun guardarRespaldoSensores(datos: SensorData) {
+        if (!datos.esLecturaValida()) return
+        val json = gson.toJson(datos)
+        prefs.edit()
+            .putString(KEY_BACKUP_SENSOR, json)
+            .putLong(KEY_BACKUP_TIME, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun obtenerRespaldoSensores(): RespaldoSensores? {
+        val json = prefs.getString(KEY_BACKUP_SENSOR, null) ?: return null
+        val timestamp = prefs.getLong(KEY_BACKUP_TIME, 0L)
+        return try {
+            val datos = gson.fromJson(json, SensorData::class.java)
+            if (datos != null && datos.esLecturaValida() && timestamp > 0L) {
+                RespaldoSensores(datos, timestamp)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // --- GESTIÓN DE USUARIOS POR ADMINISTRADOR ---
+
     fun obtenerUsuariosNormales(): List<InfoUsuario> {
         return obtenerNombresUsuariosNormales().map { nombre ->
             InfoUsuario(
@@ -185,8 +239,8 @@ class SessionManager(context: Context) {
     }
 
     fun desbloquearUsuarioComoAdmin(usernameUsuario: String): Boolean {
-        val rolActual = prefs.getString("sesion_rol", null)
-        if (rolActual != RolUsuario.ADMIN.name) return false
+        if (!verificarYRenovarSesion()) return false
+        if (prefs.getString("sesion_rol", null) != RolUsuario.ADMIN.name) return false
 
         val userLimpio = usernameUsuario.trim()
         if (!existeUsuario(userLimpio)) return false
@@ -199,14 +253,14 @@ class SessionManager(context: Context) {
     }
 
     fun cambiarPasswordPorAdmin(usernameUsuario: String, nuevaPassword: String): Boolean {
-        val rolActual = prefs.getString("sesion_rol", null)
-        if (rolActual != RolUsuario.ADMIN.name) return false
+        if (!verificarYRenovarSesion()) return false
+        if (prefs.getString("sesion_rol", null) != RolUsuario.ADMIN.name) return false
 
         val userLimpio = usernameUsuario.trim()
         if (!existeUsuario(userLimpio) || obtenerRol(userLimpio) == RolUsuario.ADMIN) return false
         if (!validarFortalezaPassword(nuevaPassword).esValida) return false
 
-        val nuevoHash = (nuevaPassword + SALT).sha256()
+        val nuevoHash = PasswordHasher.hashPassword(nuevaPassword)
         prefs.edit()
             .putString("user_$userLimpio", nuevoHash)
             .putInt("intentos_$userLimpio", 0)
@@ -216,21 +270,20 @@ class SessionManager(context: Context) {
     }
 
     fun cambiarPasswordAdmin(nuevaPassword: String): Boolean {
-        val rolActual = prefs.getString("sesion_rol", null)
-        if (rolActual != RolUsuario.ADMIN.name) return false
+        if (!verificarYRenovarSesion()) return false
+        if (prefs.getString("sesion_rol", null) != RolUsuario.ADMIN.name) return false
         if (!validarFortalezaPassword(nuevaPassword).esValida) return false
 
-        val nuevoHash = (nuevaPassword + SALT).sha256()
+        val nuevoHash = PasswordHasher.hashPassword(nuevaPassword)
         prefs.edit()
             .putString("user_$ADMIN_USER", nuevoHash)
             .apply()
         return true
     }
 
-    // Eliminación LÓGICA: conserva el registro y credenciales, pero deshabilita el acceso
     fun eliminacionLogicaUsuario(usernameUsuario: String): Boolean {
-        val rolActual = prefs.getString("sesion_rol", null)
-        if (rolActual != RolUsuario.ADMIN.name) return false
+        if (!verificarYRenovarSesion()) return false
+        if (prefs.getString("sesion_rol", null) != RolUsuario.ADMIN.name) return false
 
         val userLimpio = usernameUsuario.trim()
         if (!existeUsuario(userLimpio) || obtenerRol(userLimpio) == RolUsuario.ADMIN) return false
@@ -241,10 +294,9 @@ class SessionManager(context: Context) {
         return true
     }
 
-    // Reactivar cuenta dada de baja lógicamente
     fun restaurarUsuarioComoAdmin(usernameUsuario: String): Boolean {
-        val rolActual = prefs.getString("sesion_rol", null)
-        if (rolActual != RolUsuario.ADMIN.name) return false
+        if (!verificarYRenovarSesion()) return false
+        if (prefs.getString("sesion_rol", null) != RolUsuario.ADMIN.name) return false
 
         val userLimpio = usernameUsuario.trim()
         if (!existeUsuario(userLimpio)) return false
@@ -261,16 +313,9 @@ class SessionManager(context: Context) {
         prefs.edit()
             .remove("sesion_usuario")
             .remove("sesion_rol")
+            .remove("sesion_actividad")
             .apply()
     }
-
-    fun saveToken(token: String) {
-        prefs.edit().putString("auth_token", token).apply()
-    }
-
-    fun getToken(): String? = prefs.getString("auth_token", null)
-
-    fun clear() = prefs.edit().clear().apply()
 
     private fun obtenerNombresUsuariosNormales(): Set<String> {
         return prefs.getStringSet("lista_usuarios", emptySet()) ?: emptySet()
